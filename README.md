@@ -48,6 +48,7 @@ If the service is already running, use `sudo systemctl stop usb-microcam-native.
 | Tap the camera icon (bottom right) | Save the current screen as a PNG. On success, the screen border flashes and the button shows a green checkmark. The button turns red on failure. Wait half a second between captures. |
 | Tap the power icon above the settings gear | Open a 15-second shutdown prompt. Tap Shut Down to power off the Pi or Cancel to return to the viewer. The boot service enables this control with `--allow-shutdown`. |
 | Tap the settings gear on the left | Set the screen timeout to Off or 1–30 minutes and tap Done to save. Tap outside the panel to cancel |
+| Camera resolution in Settings | Use − and + to browse the modes reported by the active camera. Tap Done to apply and save. |
 | No touch for the configured timeout | Turn off the LCD backlight |
 | Touch while the backlight is off | Wake the display |
 
@@ -117,7 +118,7 @@ v4l2-ctl -d /dev/v4l/by-id/usb-_Webcam_C170-video-index0 \
   --get-ctrl=exposure_dynamic_framerate,auto_exposure
 ```
 
-Expect `enabled`, `active`, and a camera log entry that says `dynamic exposure frame rate disabled`. The service stores the selected timeout in `/var/lib/usb-microcam-native/screen-timeout`. A manual run uses `.microcam-timeout` in its working directory unless you pass `--settings-file PATH`. Off keeps the backlight on.
+Expect `enabled`, `active`, and a camera log entry that says `dynamic exposure frame rate disabled`. The service stores the selected timeout and camera resolution in `/var/lib/usb-microcam-native/screen-timeout`. A manual run uses `.microcam-timeout` in its working directory unless you pass `--settings-file PATH`. Off keeps the backlight on.
 
 After rebuilding and reinstalling the binary, restart it with `sudo systemctl restart usb-microcam-native.service`. If you edit the unit, reinstall it and run `sudo systemctl daemon-reload` before restarting.
 

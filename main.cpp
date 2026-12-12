@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <unistd.h>
 #include <poll.h>
 #include <spawn.h>
@@ -19,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 extern char** environ;
 
@@ -59,7 +61,7 @@ Full-screen USB camera viewer for a Linux framebuffer and evdev touchscreen.
   --touch-name TEXT   Case-insensitive device name match (default: waveshare)
                       Use an empty string for any compatible touchscreen
   --idle SECONDS      Initial backlight timeout before a setting is saved (default: 300)
-  --settings-file PATH File used to save the screen timeout
+  --settings-file PATH File used to save screen timeout and camera resolution
   --gpio-chip PATH    GPIO chip (default: /dev/gpiochip0)
   --gpio-line N       Active-low line offset (default: 26, BCM GPIO 26 on Pi 3)
   --allow-shutdown    Show a power button that can shut down the Pi
@@ -122,21 +124,34 @@ Options parse(int argc, char* argv[], bool& help) {
     return opts;
 }
 
-std::chrono::seconds load_timeout(const Options& opts) {
+struct SavedSettings {
+    std::chrono::seconds timeout;
+    std::optional<CaptureSize> resolution;
+};
+
+SavedSettings load_settings(const Options& opts) {
+    SavedSettings settings{opts.idle, std::nullopt};
     std::ifstream input(opts.settings_file);
     int minutes;
+    if (!(input >> minutes) || minutes < 0 || minutes > 30) return settings;
+    settings.timeout = std::chrono::minutes(minutes);
+    int width, height;
     std::string extra;
-    if (input >> minutes && minutes >= 0 && minutes <= 30 && !(input >> extra)) {
-        return std::chrono::minutes(minutes);
+    if (input >> width >> height && width > 0 && width <= 8192 && height > 0 && height <= 8192 &&
+        !(input >> extra)) {
+        settings.resolution = CaptureSize{width, height};
     }
-    return opts.idle;
+    return settings;
 }
 
-bool save_timeout(const std::string& path, int minutes) {
+bool save_settings(const std::string& path, int minutes, std::optional<CaptureSize> resolution) {
+    auto value = std::to_string(minutes) + '\n';
+    if (resolution) {
+        value += std::to_string(resolution->width) + ' ' + std::to_string(resolution->height) + '\n';
+    }
     std::string temporary = path + ".XXXXXX";
     const int fd = ::mkstemp(temporary.data());
     if (fd < 0) return false;
-    const auto value = std::to_string(minutes) + '\n';
     const auto written = ::write(fd, value.data(), value.size());
     const int closed = ::close(fd);
     if (written == static_cast<ssize_t>(value.size()) && closed == 0 &&
@@ -173,7 +188,8 @@ int run(const Options& opts) {
     display.clear();  // Erase boot and login text left on the screen.
     Backlight backlight;
     std::string error;
-    auto idle_timeout = load_timeout(opts);
+    auto saved_settings = load_settings(opts);
+    auto idle_timeout = saved_settings.timeout;
     bool idle_enabled = opts.backlight;
     if (opts.backlight && !backlight.open(opts.gpio_chip, opts.gpio_line, error)) {
         std::cerr << "[backlight] " << error << "; continuing without backlight control\n";
@@ -198,7 +214,10 @@ int run(const Options& opts) {
     auto feedback_until = now, flash_until = now, next_screenshot = now;
     auto feedback = Framebuffer::CaptureFeedback::ready;
     bool capture_flash = false;
-    bool settings_open = false, settings_save_failed = false;
+    bool settings_open = false;
+    std::string_view settings_error;
+    std::vector<CaptureSize> resolutions;
+    std::size_t resolution_index = 0;
     int settings_minutes = 0;
     auto power_deadline = now;
     bool power_open = false;
@@ -232,10 +251,31 @@ int run(const Options& opts) {
     const auto lose_camera = [&](const std::string& reason) {
         std::cerr << "[camera] lost " << camera.path() << ": " << reason << "; will retry\n";
         camera.close();
+        resolutions.clear();
+        resolution_index = 0;
         next_camera = Clock::now() + 2s;
         have_frame = false;
         fresh_frame = false;
         redraw = true;
+    };
+
+    const auto camera_ready = [&] {
+        std::cerr << "[camera] " << camera.name() << " (" << camera.path() << ") "
+                  << camera.width() << 'x' << camera.height() << ' ' << camera.format() << '\n';
+        camera_error.clear();
+        camera_deadline = Clock::now() + 5s;
+        reset_rate();
+        redraw = true;
+    };
+    const auto open_camera = [&] {
+        if (saved_settings.resolution) {
+            auto requested = opts.camera;
+            requested.width = saved_settings.resolution->width;
+            requested.height = saved_settings.resolution->height;
+            requested.exact_size = true;
+            if (camera.open(requested, error)) return true;
+        }
+        return camera.open(opts.camera, error);
     };
 
     for (;;) {
@@ -274,13 +314,8 @@ int run(const Options& opts) {
         }
         if (camera.fd() < 0 && now >= next_camera) {
             error.clear();
-            if (camera.open(opts.camera, error)) {
-                std::cerr << "[camera] " << camera.name() << " (" << camera.path() << ") " <<
-                    camera.width() << 'x' << camera.height() << ' ' << camera.format() << '\n';
-                camera_error.clear();
-                camera_deadline = Clock::now() + 5s;
-                reset_rate();
-                redraw = true;
+            if (open_camera()) {
+                camera_ready();
             } else if (error != camera_error) {
                 std::cerr << "[camera] " << error << "; retrying\n";
                 camera_error = error;
@@ -307,7 +342,11 @@ int run(const Options& opts) {
             if (power_open) {
                 display.draw_power_prompt(displayed_seconds, power_failed);
             } else if (settings_open) {
-                display.draw_settings(settings_minutes, settings_save_failed);
+                const auto resolution = resolutions.empty() ? std::string("UNAVAILABLE") :
+                    std::to_string(resolutions[resolution_index].width) + "X" +
+                    std::to_string(resolutions[resolution_index].height);
+                display.draw_settings(settings_minutes, resolution, resolution_index > 0,
+                                      resolution_index + 1 < resolutions.size(), settings_error);
             } else if (have_frame) {
                 const auto src = view.source(), dst = view.destination();
                 if (fresh_frame) ++shown_frames;
@@ -390,26 +429,63 @@ int run(const Options& opts) {
                     redraw = true;
                 } else if (update.settings) {
                     settings_open = true;
-                    settings_save_failed = false;
+                    settings_error = {};
+                    resolutions = camera.capture_sizes();
+                    const auto current = std::find(resolutions.begin(), resolutions.end(),
+                        CaptureSize{camera.width(), camera.height()});
+                    resolution_index = static_cast<std::size_t>(current - resolutions.begin());
                     settings_minutes = std::clamp<int>(
                         std::chrono::ceil<std::chrono::minutes>(idle_timeout).count(), 0, 30);
                     redraw = true;
                 } else if (settings_open && update.dialog_tap) {
                     const auto x = update.dialog_tap->x, y = update.dialog_tap->y;
                     const auto layout = display.settings_layout();
-                    if (layout.minus.contains(x, y)) settings_minutes = std::max(0, settings_minutes - 1);
+                    settings_error = {};
+                    if (layout.smaller.contains(x, y) && resolution_index > 0) --resolution_index;
+                    else if (layout.larger.contains(x, y) && resolution_index + 1 < resolutions.size()) ++resolution_index;
+                    else if (layout.minus.contains(x, y)) settings_minutes = std::max(0, settings_minutes - 1);
                     else if (layout.plus.contains(x, y)) settings_minutes = std::min(30, settings_minutes + 1);
                     else if (layout.off.contains(x, y)) settings_minutes = 0;
                     else if (!layout.panel.contains(x, y)) settings_open = false;
                     else if (layout.done.contains(x, y)) {
-                        if (save_timeout(opts.settings_file, settings_minutes)) {
-                            idle_timeout = std::chrono::minutes(settings_minutes);
-                            settings_open = false;
-                            settings_save_failed = false;
-                            std::cerr << "[settings] screen timeout set to " << settings_minutes << " min\n";
-                        } else {
-                            std::cerr << "[settings] could not save " << opts.settings_file << '\n';
-                            settings_save_failed = true;
+                        auto preferred = saved_settings.resolution;
+                        const CaptureSize previous{camera.width(), camera.height()};
+                        const bool resize = camera.fd() >= 0 && !resolutions.empty() &&
+                                            !(resolutions[resolution_index] == previous);
+                        CameraOptions requested = opts.camera;
+                        if (resize) {
+                            preferred = resolutions[resolution_index];
+                            requested.device = camera.path();
+                            requested.width = preferred->width;
+                            requested.height = preferred->height;
+                            requested.exact_size = true;
+                            have_frame = fresh_frame = false;
+                            if (!camera.open(requested, error)) {
+                                std::cerr << "[settings] resolution change failed: " << error << '\n';
+                                settings_error = "RESOLUTION FAILED";
+                            }
+                        }
+                        if (settings_error.empty()) {
+                            if (save_settings(opts.settings_file, settings_minutes, preferred)) {
+                                idle_timeout = std::chrono::minutes(settings_minutes);
+                                saved_settings.resolution = preferred;
+                                settings_open = false;
+                                std::cerr << "[settings] screen timeout set to " << settings_minutes << " min\n";
+                            } else {
+                                std::cerr << "[settings] could not save " << opts.settings_file << '\n';
+                                settings_error = "SAVE FAILED";
+                            }
+                        }
+                        if (resize) {
+                            if (!settings_error.empty()) {
+                                requested.width = previous.width;
+                                requested.height = previous.height;
+                                if (!camera.open(requested, error)) lose_camera(error);
+                            }
+                            if (camera.fd() >= 0) camera_ready();
+                            last_activity = Clock::now();
+                            redraw = true;
+                            continue; // poll events belong to the previous camera descriptor.
                         }
                     }
                     redraw = true;

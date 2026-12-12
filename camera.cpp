@@ -197,7 +197,9 @@ bool Camera::open_device(const std::string& path, const CameraOptions& options,
             candidate.fmt.pix.priv = V4L2_PIX_FMT_PRIV_MAGIC;
         }
         if (xioctl(fd_, VIDIOC_S_FMT, &candidate) == 0 &&
-            candidate.fmt.pix.pixelformat == pixel_format) {
+            candidate.fmt.pix.pixelformat == pixel_format &&
+            (!options.exact_size || (candidate.fmt.pix.width == static_cast<unsigned>(options.width) &&
+                                     candidate.fmt.pix.height == static_cast<unsigned>(options.height)))) {
             negotiated = candidate;
             break;
         }
@@ -205,7 +207,8 @@ bool Camera::open_device(const std::string& path, const CameraOptions& options,
 
     const auto& pix = negotiated.fmt.pix;
     if (!pix.pixelformat) {
-        error = path + ": camera could not negotiate MJPEG, JPEG or YUYV";
+        error = path + (options.exact_size ? ": selected capture size is unavailable" :
+                                             ": camera could not negotiate MJPEG, JPEG or YUYV");
         return false;
     }
     if (!pix.width || !pix.height || pix.width > INT_MAX || pix.height > INT_MAX ||
@@ -334,6 +337,27 @@ void Camera::close() noexcept {
     height_ = 0;
     pixel_format_ = 0;
     stride_ = 0;
+}
+
+std::vector<CaptureSize> Camera::capture_sizes() const {
+    std::vector<CaptureSize> sizes;
+    if (fd_ < 0) return sizes;
+    sizes.push_back({width_, height_});
+    v4l2_frmsizeenum mode{};
+    mode.pixel_format = pixel_format_;
+    for (; xioctl(fd_, VIDIOC_ENUM_FRAMESIZES, &mode) == 0; ++mode.index) {
+        if (mode.type != V4L2_FRMSIZE_TYPE_DISCRETE) break;
+        if (!mode.discrete.width || !mode.discrete.height ||
+            mode.discrete.width > 8192 || mode.discrete.height > 8192) continue;
+        const CaptureSize size{static_cast<int>(mode.discrete.width), static_cast<int>(mode.discrete.height)};
+        if (std::find(sizes.begin(), sizes.end(), size) == sizes.end()) sizes.push_back(size);
+    }
+    std::sort(sizes.begin(), sizes.end(), [](const CaptureSize& a, const CaptureSize& b) {
+        const auto area_a = std::int64_t{a.width} * a.height;
+        const auto area_b = std::int64_t{b.width} * b.height;
+        return area_a == area_b ? a.width < b.width : area_a < area_b;
+    });
+    return sizes;
 }
 
 const char* Camera::format() const {

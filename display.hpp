@@ -12,7 +12,7 @@
 namespace microcam {
 
 struct SettingsLayout {
-    Rect panel, minus, plus, off, done;
+    Rect panel, minus, plus, smaller, larger, off, done;
 };
 
 struct PowerLayout {
@@ -47,7 +47,8 @@ public:
     PowerLayout power_layout() const noexcept;
     void draw_power_prompt(int seconds_left, bool failed);
     SettingsLayout settings_layout() const noexcept;
-    void draw_settings(int minutes, bool save_failed);
+    void draw_settings(int minutes, std::string_view resolution, bool smaller, bool larger,
+                       std::string_view error);
     void save_screenshot(const std::string& directory, std::string& path) const;
     void message(std::string_view text);
 

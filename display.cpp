@@ -653,12 +653,13 @@ void Framebuffer::draw_power_prompt(int seconds_left, bool failed) {
 
 SettingsLayout Framebuffer::settings_layout() const noexcept {
     const int w = std::min(440, width_ - 20);
-    constexpr int h = 230;
+    constexpr int h = 288;
     const int x = (width_ - w) / 2, y = (height_ - h) / 2;
     return {{x, y, w, h}, {x + 16, y + 63, 54, 52},
             {x + w - 70, y + 63, 54, 52},
-            {x + 16, y + 160, w / 2 - 24, 52},
-            {x + w / 2 + 8, y + 160, w - w / 2 - 24, 52}};
+            {x + 16, y + 142, 54, 52}, {x + w - 70, y + 142, 54, 52},
+            {x + 16, y + 222, w / 2 - 24, 52},
+            {x + w / 2 + 8, y + 222, w - w / 2 - 24, 52}};
 }
 
 void Framebuffer::fill_panel_rect(Rect rect, std::uint32_t rgb) {
@@ -678,7 +679,8 @@ void Framebuffer::draw_panel_label(Rect rect, std::string_view text, std::uint32
     text_pixels(text, [&](int dx, int dy) { write_pixel(at(x + dx, y + dy), pixel_bytes_, color); });
 }
 
-void Framebuffer::draw_settings(int minutes, bool save_failed) {
+void Framebuffer::draw_settings(int minutes, std::string_view resolution, bool smaller, bool larger,
+                                std::string_view error) {
     clear();
     const auto layout = settings_layout();
     constexpr auto light = 0xf4f7fa;
@@ -686,15 +688,19 @@ void Framebuffer::draw_settings(int minutes, bool save_failed) {
     fill_panel_rect(panel, 0x20262d);
     fill_panel_rect({panel.x, panel.y, panel.w, 2}, 0x70879a);
     draw_panel_label({panel.x, panel.y + 12, panel.w, 38}, "SCREEN TIMEOUT", light);
-    for (const auto button : {layout.minus, layout.plus, layout.off, layout.done}) {
+    for (const auto button : {layout.minus, layout.plus, layout.smaller, layout.larger, layout.off, layout.done}) {
         fill_panel_rect(button, 0x36424e);
     }
     draw_panel_label(layout.minus, "-", minutes > 0 ? light : 0x8a98a5);
     draw_panel_label(layout.plus, "+", minutes < 30 ? light : 0x8a98a5);
     const auto value = minutes == 0 ? std::string("OFF") : std::to_string(minutes) + " MIN";
     draw_panel_label({panel.x, layout.minus.y, panel.w, layout.minus.h}, value, 0xffb62f);
-    if (save_failed) {
-        draw_panel_label({panel.x, panel.y + 123, panel.w, 27}, "SAVE FAILED", 0xff8383);
+    draw_panel_label({panel.x, panel.y + 117, panel.w, 24}, "CAMERA RESOLUTION", light);
+    draw_panel_label(layout.smaller, "-", smaller ? light : 0x8a98a5);
+    draw_panel_label(layout.larger, "+", larger ? light : 0x8a98a5);
+    draw_panel_label({panel.x, layout.smaller.y, panel.w, layout.smaller.h}, resolution, 0xffb62f);
+    if (!error.empty()) {
+        draw_panel_label({panel.x, panel.y + 194, panel.w, 28}, error, 0xff8383);
     }
     draw_panel_label(layout.off, "OFF", light);
     draw_panel_label(layout.done, "DONE", light);

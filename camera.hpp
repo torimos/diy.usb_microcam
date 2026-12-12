@@ -15,12 +15,20 @@ struct Frame {
     std::vector<std::uint32_t> pixels;
 };
 
+struct CaptureSize {
+    int width, height;
+    bool operator==(const CaptureSize& other) const noexcept {
+        return width == other.width && height == other.height;
+    }
+};
+
 struct CameraOptions {
     std::string device;
     int width = 640;
     int height = 480;
     int fps = 30;
     bool fixed_exposure_fps = false;
+    bool exact_size = false;
 };
 
 class Camera {
@@ -40,6 +48,7 @@ public:
     int width() const { return width_; }
     int height() const { return height_; }
     const char* format() const;
+    std::vector<CaptureSize> capture_sizes() const;
 
     // Drain queued buffers without blocking. On success, return the newest
     // decoded frame. When decode is false, requeue buffers without decoding.
